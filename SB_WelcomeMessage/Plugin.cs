@@ -1,7 +1,8 @@
-﻿using PluginAPI.Core;
+using PluginAPI.Core;
 using PluginAPI.Core.Attributes;
 using PluginAPI.Enums;
 using FormatWith;
+using MEC;
 
 namespace SB_WelcomeMessage
 {
@@ -11,10 +12,10 @@ namespace SB_WelcomeMessage
 
         [PluginConfig] public Config Config;
 
-        public const string Version = "1.0.0";
+        public const string Version = "1.1.0";
 
         [PluginPriority(LoadPriority.Highest)]
-        [PluginEntryPoint("JoinMessage-System", Version, "Shows a Broadcast Message in the top of the Screen of the joining player.", "SpaceBuddy")]
+        [PluginEntryPoint("JoinMessage-System", Version, "Shows a Broadcast Message or Hint in the top/bottom of the Screen of the joining player.", "SpaceBuddy")]
         void LoadPlugin()
         {
             Singleton = this;
@@ -22,17 +23,33 @@ namespace SB_WelcomeMessage
         }
 
         [PluginEvent(ServerEventType.PlayerJoined)]
-
         public void OnPlayerJoin(Player player)
         {
-            if (Config.wlcAct)
+            if (!Config.IsEnabled || Config.JoinMessages == null || Config.JoinMessages.Count == 0)
+                return;
+
+            Timing.CallDelayed(Config.Delay, () =>
             {
-                string JoinText = Config.JoinMessage.FormatWith(new
+                // Verify player still exists and is connected
+                if (player == null || !player.GameObject) return;
+
+                string rawMessage = Config.JoinMessages[UnityEngine.Random.Range(0, Config.JoinMessages.Count)];
+
+                string joinText = rawMessage.FormatWith(new
                 {
-                    name = player.Nickname
+                    name = player.Nickname,
+                    userId = player.UserId
                 });
-                player.SendBroadcast(JoinText, (ushort)Config.JoinMessageDelay);
-            }
+
+                if (Config.UseHint)
+                {
+                    player.ReceiveHint(joinText, Config.Duration);
+                }
+                else
+                {
+                    player.SendBroadcast(joinText, Config.Duration);
+                }
+            });
         }
     }
 }
