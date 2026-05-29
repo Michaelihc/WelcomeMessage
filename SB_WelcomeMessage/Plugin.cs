@@ -1,55 +1,136 @@
-using PluginAPI.Core;
-using PluginAPI.Core.Attributes;
-using PluginAPI.Enums;
-using FormatWith;
+using System;
+using System.Collections.Generic;
+using LabApi.Events.Arguments.PlayerEvents;
+using LabApi.Events.Handlers;
+using LabApi.Features;
+using LabApi.Features.Console;
+using LabApi.Features.Wrappers;
+using LabApi.Loader.Features.Plugins;
 using MEC;
+using SB_WelcomeMessage.Services;
 
 namespace SB_WelcomeMessage
 {
-    public class Plugin
+    public class WelcomeMessagePlugin : Plugin<Config>
     {
-        public static Plugin Singleton;
+        private static readonly Random Random = new Random();
 
-        [PluginConfig] public Config Config;
+        private IHintDisplayProvider _hintDisplayProvider;
+        private bool _enabled;
 
-        public const string Version = "1.1.0";
+        public override string Name { get; } = "SB_WelcomeMessage";
 
-        [PluginPriority(LoadPriority.Highest)]
-        [PluginEntryPoint("JoinMessage-System", Version, "Shows a Broadcast Message or Hint in the top/bottom of the Screen of the joining player.", "SpaceBuddy")]
-        void LoadPlugin()
+        public override string Description { get; } = "Shows a localized welcome broadcast or top hint to joining players.";
+
+        public override string Author { get; } = "SpaceBuddy231, LabAPI migration by Codex";
+
+        public override Version Version { get; } = new Version(2, 0, 0);
+
+        public override Version RequiredApiVersion { get; } = LabApiProperties.CurrentVersion;
+
+        public override LabApi.Loader.Features.Plugins.Enums.LoadPriority Priority => LabApi.Loader.Features.Plugins.Enums.LoadPriority.Low;
+
+        public override void Enable()
         {
-            Singleton = this;
-            PluginAPI.Events.EventManager.RegisterEvents(this);
+            if (!Config.IsEnabled)
+            {
+                Logger.Info("[SB_WelcomeMessage] Plugin is disabled by config.");
+                return;
+            }
+
+            _enabled = true;
+            _hintDisplayProvider = HintDisplayProviderFactory.Create(Config.HintDisplay);
+            _hintDisplayProvider.Enable();
+
+            PlayerEvents.Joined += OnPlayerJoined;
+            Logger.Info("[SB_WelcomeMessage] Enabled.");
         }
 
-        [PluginEvent(ServerEventType.PlayerJoined)]
-        public void OnPlayerJoin(Player player)
+        public override void Disable()
         {
-            if (!Config.IsEnabled || Config.JoinMessages == null || Config.JoinMessages.Count == 0)
-                return;
+            PlayerEvents.Joined -= OnPlayerJoined;
 
-            Timing.CallDelayed(Config.Delay, () =>
+            _enabled = false;
+            _hintDisplayProvider?.Disable();
+            _hintDisplayProvider = null;
+
+            Logger.Info("[SB_WelcomeMessage] Disabled.");
+        }
+
+        private void OnPlayerJoined(PlayerJoinedEventArgs ev)
+        {
+            if (!_enabled || ev.Player == null)
             {
-                // Verify player still exists and is connected
-                if (player == null || !player.GameObject) return;
+                return;
+            }
 
-                string rawMessage = Config.JoinMessages[UnityEngine.Random.Range(0, Config.JoinMessages.Count)];
+            Player player = ev.Player;
+            Timing.CallDelayed(Math.Max(0f, Config.Delay), () => SendWelcomeMessage(player));
+        }
 
-                string joinText = rawMessage.FormatWith(new
-                {
-                    name = player.Nickname,
-                    userId = player.UserId
-                });
+        private void SendWelcomeMessage(Player player)
+        {
+            if (!_enabled || player == null || player.IsDestroyed)
+            {
+                return;
+            }
 
-                if (Config.UseHint)
-                {
-                    player.ReceiveHint(joinText, Config.Duration);
-                }
-                else
-                {
-                    player.SendBroadcast(joinText, Config.Duration);
-                }
-            });
+            string language = Localization.ResolveLanguage(Config.Language, player);
+            string rawMessage = PickMessage(language);
+            if (string.IsNullOrWhiteSpace(rawMessage))
+            {
+                return;
+            }
+
+            string message = FormatPlayerMessage(rawMessage, player);
+            if (Config.UseHint)
+            {
+                _hintDisplayProvider?.ShowNotice(player, message, Config.Duration);
+                return;
+            }
+
+            player.SendBroadcast(message, ToBroadcastDuration(Config.Duration), shouldClearPrevious: false);
+        }
+
+        private string PickMessage(string language)
+        {
+            List<string> messages = language == Localization.English ? Config.JoinMessagesEn : Config.JoinMessagesCn;
+            if (messages == null || messages.Count == 0)
+            {
+                messages = language == Localization.English ? Config.JoinMessagesCn : Config.JoinMessagesEn;
+            }
+
+            if (messages == null || messages.Count == 0)
+            {
+                return string.Empty;
+            }
+
+            lock (Random)
+            {
+                return messages[Random.Next(messages.Count)];
+            }
+        }
+
+        private static string FormatPlayerMessage(string rawMessage, Player player)
+        {
+            return rawMessage
+                .Replace("{name}", player.Nickname ?? string.Empty)
+                .Replace("{userId}", player.UserId ?? string.Empty);
+        }
+
+        private static ushort ToBroadcastDuration(float duration)
+        {
+            if (duration <= 0f)
+            {
+                return 1;
+            }
+
+            if (duration >= ushort.MaxValue)
+            {
+                return ushort.MaxValue;
+            }
+
+            return (ushort)Math.Ceiling(duration);
         }
     }
 }
